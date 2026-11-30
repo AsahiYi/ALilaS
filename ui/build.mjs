@@ -164,7 +164,28 @@ const html = `<!doctype html>
     border-bottom: 1px solid var(--bd-2); flex-shrink: 0;
   }
   .manage-top {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+  }
+  .manage-scope {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  }
+  .scope-pills {
+    display: inline-flex; align-items: center;
+    background: var(--bg-1); border: 1px solid var(--bd-1);
+    border-radius: 6px; padding: 1px; gap: 1px; flex-shrink: 0;
+  }
+  .scope-pill {
+    border: none; background: transparent; color: var(--fg-3);
+    font-size: 11px; padding: 2px 7px; border-radius: 5px;
+    cursor: pointer; white-space: nowrap; transition: background 0.12s, color 0.12s;
+  }
+  .scope-pill:hover { color: var(--fg-1); }
+  .scope-pill.active {
+    background: var(--brand-soft); color: var(--brand-fg); font-weight: 600;
+  }
+  .scope-select {
+    flex: 1; min-width: 110px; max-width: 240px;
+    padding: 2px 6px; font-size: 11px; border-radius: 5px;
   }
   .manage-group { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .rename-row { display: none; align-items: center; gap: 6px; }
@@ -1115,12 +1136,16 @@ const html = `<!doctype html>
   </div>
 
   <div id="manage-bar" class="manage-bar">
+    <div class="manage-scope">
+      <div class="scope-pills" role="group" aria-label="会话隔离范围">
+        <button id="scope-btn-conv" type="button" class="scope-pill" data-scope-mode="conversation" style="display:none;" title="仅显示当前主对话派生的子代理会话">当前对话</button>
+        <button id="scope-btn-proj" type="button" class="scope-pill" data-scope-mode="project" title="仅显示所选项目目录的会话">当前项目</button>
+        <button id="scope-btn-all" type="button" class="scope-pill active" data-scope-mode="all" title="跨所有项目显示全部会话与运行中分身">全部项目</button>
+      </div>
+      <select id="scope-cwd-select" class="scope-select" style="display:none;" title="切换要过滤的项目目录"></select>
+    </div>
     <div class="manage-top">
       <div class="manage-group">
-        <label class="chk-label" title="跨所有项目显示全部会话与运行中分身">
-          <input id="chk-all-projects" type="checkbox" />
-          全部项目
-        </label>
         <label class="chk-label" title="只展示本插件发起的子代理会话">
           <input id="chk-plugin-only" type="checkbox" checked />
           仅插件

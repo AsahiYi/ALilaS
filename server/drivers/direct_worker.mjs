@@ -1067,7 +1067,11 @@ async function main() {
   if (cfg.historyPath) {
     try {
       fs.mkdirSync(path.dirname(cfg.historyPath), { recursive: true });
-      const slim = history.slice(-80).map((m) => ({
+      // Align slice boundary to a `user` turn so resumed tool calls never start with an orphaned `tool` message
+      let trimmed = history.slice(-80);
+      const firstUserIdx = trimmed.findIndex((m) => m.role === "user");
+      if (firstUserIdx > 0) trimmed = trimmed.slice(firstUserIdx);
+      const slim = trimmed.map((m) => ({
         role: m.role,
         ...(m.text !== undefined ? { text: m.text } : {}),
         ...(m.toolCalls?.length ? { toolCalls: m.toolCalls } : {}),

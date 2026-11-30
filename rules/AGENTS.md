@@ -19,12 +19,12 @@ Before calling `alilas_start_task`:
 1. **Optional Model Check (`alilas_list_models`)**:
    - Inspect installed engines, native Antigravity models, and custom upstream presets when choosing a specific model.
 2. **Dispatch (`alilas_start_task`)**:
-   - Always pass the current workspace's actual `cwd` for new sessions; resuming an existing `session_id` inherits its exact `cwd` automatically.
+   - Always pass the current workspace's actual `cwd` (and current `conversation_id` if available for per-conversation isolation) for new sessions; resuming an existing `session_id` inherits its exact `cwd` automatically.
    - Leave `driver` / `model` unset to respect the user's configured default subagent model, or override them per run without conflicting with any other concurrent session.
    - Set `permission_mode: "readonly"` for pure audits/reviews and `"auto"` (default) for implementation tasks.
    - `timeout_sec` defaults to `0` (no hard wall-clock kill); rely on `idle_timeout_sec` (default `180s`) for stall detection.
 3. **Sync Side Pane (`alilas_open_pane`)**:
-   - Call `alilas_open_pane(session_id, cwd)` to lock the side pane to the current project so parallel tasks in other workspaces never bleed into view.
+   - Call `alilas_open_pane(session_id, cwd, conversation_id)` to lock the side pane to the current conversation/project so parallel tasks in other workspaces or conversations never bleed into view.
 4. **Heartbeat Wait, Loop Interception & Auto-Recovery (`alilas_wait_task` + `alilas_stop_task`)**:
    - Never wait 10 minutes blindly. Poll in `wait_sec: 90` chunks:
      - `still_running` with healthy `idleSec`: inspect recent steps; if progressing normally, call `alilas_wait_task` again.

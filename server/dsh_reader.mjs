@@ -4,11 +4,18 @@ import path from "node:path";
 import zlib from "node:zlib";
 
 const ZSTD_MAGIC = 0xfd2fb528;
-const DEFAULT_SESSIONS_ROOT =
-  process.env.ALILAS_DSH_SESSIONS_DIR ||
-  process.env.LILAS_DSH_SESSIONS_DIR ||
-  path.join(os.homedir(), ".dsh", "sessions");
 const DEFAULT_WORKSPACE_SLUG = "";
+
+export function resolveDefaultSessionsRoot() {
+  const explicit = (
+    process.env.ALILAS_DSH_SESSIONS_DIR ||
+    process.env.LILAS_DSH_SESSIONS_DIR ||
+    ""
+  ).trim();
+  if (explicit) return explicit;
+  const dshHome = (process.env.DSH_HOME || "").trim() || path.join(os.homedir(), ".dsh");
+  return path.join(dshHome, "sessions");
+}
 
 // Unified cache keyed strictly by filePath -> { mtimeMs, size, lastValidOffset, state }
 const parseCache = new Map();
@@ -756,7 +763,7 @@ export function parseSessionFile(filePath, opts = {}) {
   };
 }
 
-export function findSessionFileById(sessionId, sessionsRoot = DEFAULT_SESSIONS_ROOT) {
+export function findSessionFileById(sessionId, sessionsRoot = resolveDefaultSessionsRoot()) {
   if (!sessionId || !fs.existsSync(sessionsRoot)) return null;
   const dirs = fs.readdirSync(sessionsRoot, { withFileTypes: true });
   for (const ws of dirs) {
@@ -770,7 +777,7 @@ export function findSessionFileById(sessionId, sessionsRoot = DEFAULT_SESSIONS_R
 /**
  * Fast preflight inspection for an existing session before launching dsh --session-id.
  */
-export function inspectSessionForResume(sessionId, sessionsRoot = DEFAULT_SESSIONS_ROOT) {
+export function inspectSessionForResume(sessionId, sessionsRoot = resolveDefaultSessionsRoot()) {
   const fp = findSessionFileById(sessionId, sessionsRoot);
   if (!fp) {
     return { exists: false, adoptable: false, reason: `未找到持久化会话 ${sessionId}（新建会话请留空 session_id）` };
@@ -813,7 +820,7 @@ export function inspectSessionForResume(sessionId, sessionsRoot = DEFAULT_SESSIO
 }
 
 export function listSessions({
-  sessionsRoot = DEFAULT_SESSIONS_ROOT,
+  sessionsRoot = resolveDefaultSessionsRoot(),
   workspaceSlug = DEFAULT_WORKSPACE_SLUG,
   allWorkspaces = false,
   headlessOnly = false,
@@ -889,6 +896,9 @@ export function listSessions({
       workspaceSlug: entry.workspaceSlug,
       title: parsed.title,
       cwd: parsed.cwd,
+      model: parsed.model || "",
+      effort: parsed.effort || "",
+      contextWindow: parsed.contextWindow || 0,
       mtimeMs: entry.mtimeMs,
       sizeBytes: entry.sizeBytes,
       isHeadless: parsed.isHeadless,

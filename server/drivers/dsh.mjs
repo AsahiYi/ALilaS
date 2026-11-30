@@ -33,10 +33,35 @@ export function resolveBasePatch(pluginRoot) {
   return fs.existsSync(local) ? local : "";
 }
 
+export function resolveProfilePatches() {
+  const dshHome = (process.env.DSH_HOME || "").trim() || path.join(os.homedir(), ".dsh");
+  const profilesDir = path.join(dshHome, "profiles");
+  if (!fs.existsSync(profilesDir)) return [];
+
+  const preferred = ["desktop", "web", "headless"];
+  const seen = new Set();
+  const found = [];
+  const pushIfExists = (name) => {
+    if (!name || seen.has(name) || name.startsWith(".")) return;
+    seen.add(name);
+    const fp = path.join(profilesDir, name, "cordis.patch.yml");
+    if (fs.existsSync(fp)) found.push({ profile: name, filePath: fp });
+  };
+
+  for (const p of preferred) pushIfExists(p);
+  try {
+    for (const ent of fs.readdirSync(profilesDir, { withFileTypes: true })) {
+      if (ent.isDirectory()) pushIfExists(ent.name);
+    }
+  } catch {
+    // ignore unreadable profiles directory
+  }
+  return found;
+}
+
 export function resolveDesktopPatch() {
-  const dshHome = process.env.DSH_HOME || path.join(os.homedir(), ".dsh");
-  const fp = path.join(dshHome, "profiles", "desktop", "cordis.patch.yml");
-  return fs.existsSync(fp) ? fp : "";
+  const patches = resolveProfilePatches();
+  return patches[0]?.filePath || "";
 }
 
 function unquoteYaml(val) {
@@ -123,12 +148,13 @@ export function parseProvidersFromYaml(text) {
 
     // Provider key line (direct child of `providers:`)
     if (curProv === null || indent === provIndent) {
-      const m = trimmed.match(/^([A-Za-z0-9_.-]+):\s*$/);
+      const m = trimmed.match(/^(['"]?)([A-Za-z0-9_.-]+)\1:\s*$/);
       if (m) {
+        const key = m[2];
         provIndent = indent;
         curProv = {
-          key: m[1],
-          displayName: m[1],
+          key,
+          displayName: key,
           apiKeyEnv: "",
           api: "openai-responses",
           baseURL: "",
@@ -313,7 +339,9 @@ export function discoverProviders({ pluginRoot, scanDesktop = true } = {}) {
 
   mergeFile(resolveBasePatch(pluginRoot), "plugin");
   if (scanDesktop) {
-    mergeFile(resolveDesktopPatch(), "desktop");
+    for (const { profile, filePath } of resolveProfilePatches()) {
+      mergeFile(filePath, profile);
+    }
   }
 
   return Array.from(byKey.values());
@@ -376,9 +404,9 @@ function ensureStreamProbePatch(dataDir, pluginRoot) {
  * Resolve composite DSH model reference (`providerKey/modelId` or bare `modelId`)
  * against discovered providers so selecting ANY desktop upstream model works seamlessly in Mode A.
  */
-function resolveDiscoveredModel({ pluginRoot, model, provider }) {
+function resolveDiscoveredModel({ pluginRoot, model, provider, scanDesktop = true }) {
   if (!model) return null;
-  const providers = discoverProviders({ pluginRoot, scanDesktop: true });
+  const providers = discoverProviders({ pluginRoot, scanDesktop });
 
   // Support `providerKey::modelId` or `providerKey/modelId` ONLY when prefix matches a known provider key
   let reqProv = provider || "";
@@ -418,10 +446,19 @@ function resolveDiscoveredModel({ pluginRoot, model, provider }) {
  * Per-run temporary YAML patch overlay so concurrent sessions can freely run different models
  * or any discovered DSH desktop upstream with ZERO conflict on shared config files.
  */
-function writePerRunModelPatch({ dataDir, pluginRoot, runId, model, effort, profile, permissionMode }) {
+function writePerRunModelPatch({
+  dataDir,
+  pluginRoot,
+  runId,
+  model,
+  effort,
+  profile,
+  permissionMode,
+  scanDesktop = true,
+}) {
   const resolved = profile?.baseURL
     ? profile
-    : resolveDiscoveredModel({ pluginRoot, model, provider: profile?.provider });
+    : resolveDiscoveredModel({ pluginRoot, model, provider: profile?.provider, scanDesktop });
 
   const isReadonly = permissionMode === "readonly";
   if (!model && !effort && !resolved && !isReadonly) return "";
@@ -524,6 +561,7 @@ export function buildInvocation({
   profile,
   dataDir,
   pluginRoot,
+  scanDesktop = true,
 }) {
   const spec = resolveCommand();
   if (!spec) {
@@ -544,6 +582,7 @@ export function buildInvocation({
     effort,
     profile,
     permissionMode,
+    scanDesktop,
   });
   if (perRunPatch) {
     args.push("--patch", perRunPatch);

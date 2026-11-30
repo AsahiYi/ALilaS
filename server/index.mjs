@@ -52,6 +52,11 @@ function normalizeCwd(p) {
   }
 }
 
+function normalizeConversationId(id) {
+  if (!id || typeof id !== "string") return "";
+  return id.trim().slice(0, 128);
+}
+
 function extractTaskTitle(task, maxLen = 140) {
   const lines = String(task || "")
     .split(/\r?\n/)
@@ -163,7 +168,9 @@ function loadRegistry() {
 function saveRegistry(reg) {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(REGISTRY_FILE, JSON.stringify(reg, null, 2), "utf8");
+    const tmp = `${REGISTRY_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(reg, null, 2), "utf8");
+    fs.renameSync(tmp, REGISTRY_FILE);
     registryVersion++;
   } catch {
     // ignore
@@ -195,8 +202,9 @@ function recordRecentCwd(cwd) {
   registry.recentCwds = list.slice(0, 12);
 }
 
-function recordPluginSession(sessionId, { driver, model, effort, profileId, cwd } = {}) {
+function recordPluginSession(sessionId, { driver, model, effort, profileId, cwd, conversationId } = {}) {
   if (!sessionId) return;
+  const normConv = normalizeConversationId(conversationId);
   let changed = false;
   if (!registry.sessions[sessionId]) {
     registry.sessions[sessionId] = {
@@ -208,6 +216,7 @@ function recordPluginSession(sessionId, { driver, model, effort, profileId, cwd 
       pinned: false,
       hidden: false,
       cwd: cwd || "",
+      conversationId: normConv,
       createdAt: Date.now(),
     };
     changed = true;
@@ -218,6 +227,7 @@ function recordPluginSession(sessionId, { driver, model, effort, profileId, cwd 
     if (effort && m.effort !== effort) { m.effort = effort; changed = true; }
     if (profileId !== undefined && m.profileId !== profileId) { m.profileId = profileId; changed = true; }
     if (cwd && !m.cwd) { m.cwd = cwd; changed = true; }
+    if (normConv && !m.conversationId) { m.conversationId = normConv; changed = true; }
   }
   if (cwd) {
     const before = registry.recentCwds[0];
@@ -418,6 +428,7 @@ function serializeRun(run) {
     contextWindow: run.contextWindow,
     taskPreview: run.task.slice(0, 180),
     cwd: run.cwd,
+    conversationId: run.conversationId || "",
     status: run.status,
     phase: run.phase,
     turn: run.turn,
@@ -487,6 +498,17 @@ function resolveCwdForSessionId(sessionId) {
   return "";
 }
 
+function resolveConversationIdForSessionId(sessionId) {
+  if (!sessionId) return "";
+  const activeRun = findRunForSession(sessionId);
+  if (activeRun?.conversationId) return activeRun.conversationId;
+  const regConv = registry.sessions[sessionId]?.conversationId;
+  if (regConv) return regConv;
+  const tl = timelineStore.load(sessionId);
+  if (tl?.conversationId) return tl.conversationId;
+  return "";
+}
+
 function stopRunById(runId, reason = "stopped_by_user") {
   const run = runs.get(runId);
   if (!run) return null;
@@ -510,6 +532,7 @@ function launchSubagentRun({
   task,
   sessionId,
   cwd,
+  conversationId,
   driver,
   model,
   effort,
@@ -525,6 +548,9 @@ function launchSubagentRun({
   }
 
   let workDir = (cwd || "").trim() || DEFAULT_CWD;
+  const effectiveConvId =
+    normalizeConversationId(conversationId) ||
+    (sessionId ? resolveConversationIdForSessionId(sessionId) : "");
 
   if (sessionId) {
     const existing = findRunForSession(sessionId);
@@ -550,8 +576,10 @@ function launchSubagentRun({
     typeof timeoutSec === "number" && timeoutSec > 0
       ? Math.max(30, Math.min(timeoutSec, 86400)) * 1000
       : 0;
-  const defaultIdleSec = profileStore.getSnapshot().settings?.idleTimeoutSec || 180;
+  const profSettings = profileStore.getSnapshot().settings || {};
+  const defaultIdleSec = profSettings.idleTimeoutSec || 180;
   const clampedIdleSec = Math.max(60, Math.min(idleTimeoutSec || defaultIdleSec, 600));
+  const scanDesktop = profSettings.scanDshDesktop !== false;
 
   const inv = driverMod.buildInvocation({
     runId,
@@ -564,6 +592,7 @@ function launchSubagentRun({
     profile: sel.profile,
     dataDir: DATA_DIR,
     pluginRoot: PLUGIN_ROOT,
+    scanDesktop,
   });
 
   let resolveSession;
@@ -585,6 +614,7 @@ function launchSubagentRun({
     contextWindow: sel.contextWindow,
     task,
     cwd: workDir,
+    conversationId: effectiveConvId,
     status: "starting",
     phase: "booting",
     turn: 1,
@@ -641,6 +671,7 @@ function launchSubagentRun({
         model: run.model,
         effort: run.effort,
         cwd: run.cwd,
+        conversationId: run.conversationId,
         contextWindow: run.contextWindow,
         title: extractTaskTitle(run.task, 140),
       });
@@ -667,6 +698,7 @@ function launchSubagentRun({
       effort: sel.effort,
       profileId: sel.profileId,
       cwd: workDir,
+      conversationId: effectiveConvId,
     });
     if (sel.driver !== "dsh") ensureTimelineDoc();
   } else {
@@ -699,6 +731,7 @@ function launchSubagentRun({
         effort: run.effort,
         profileId: run.profileId,
         cwd: run.cwd,
+        conversationId: run.conversationId,
       });
       if (run.driver !== "dsh") ensureTimelineDoc();
       if (run.status === "starting") {
@@ -1192,6 +1225,7 @@ function loadSessionView(sessionId, maxItems = 180) {
     v.alias = meta.alias || "";
     v.pinned = Boolean(meta.pinned);
     v.hidden = Boolean(meta.hidden);
+    v.conversationId = meta.conversationId || v.conversationId || "";
     return v;
   }
 
@@ -1221,6 +1255,7 @@ function loadSessionView(sessionId, maxItems = 180) {
     parsed.alias = meta.alias || "";
     parsed.pinned = Boolean(meta.pinned);
     parsed.hidden = Boolean(meta.hidden);
+    parsed.conversationId = meta.conversationId || run?.conversationId || "";
     return parsed;
   }
 
@@ -1237,6 +1272,7 @@ function loadSessionView(sessionId, maxItems = 180) {
       pinned: Boolean(meta.pinned),
       hidden: Boolean(meta.hidden),
       cwd: run.cwd,
+      conversationId: meta.conversationId || run.conversationId || "",
       isHeadless: true,
       usage: run.latestUsage || null,
       lastTps: computeLiveTps(run),
@@ -1289,6 +1325,7 @@ function listAllUnifiedSessions({
       pinned: Boolean(meta.pinned),
       hidden: Boolean(meta.hidden),
       cwd: doc.cwd || meta.cwd || "",
+      conversationId: meta.conversationId || doc.conversationId || "",
       mtimeMs: doc.mtimeMs || doc.createdAt || 0,
       sizeBytes: 0,
       isHeadless: true,
@@ -1313,21 +1350,25 @@ function listAllUnifiedSessions({
   for (const s of dshList) {
     if (map.has(s.sessionId)) continue;
     const meta = registry.sessions[s.sessionId] || {};
+    const effModel = meta.model || s.model || "";
     map.set(s.sessionId, {
       ...s,
       driver: meta.driver || "dsh",
-      model: meta.model || "",
-      effort: meta.effort || "",
-      contextWindow: inferContextWindow(meta.model, 1_000_000),
+      model: effModel,
+      effort: meta.effort || s.effort || "",
+      contextWindow: s.contextWindow || inferContextWindow(effModel, 1_000_000),
       alias: meta.alias || "",
       pinned: Boolean(meta.pinned),
       hidden: Boolean(meta.hidden),
+      conversationId: meta.conversationId || "",
     });
   }
 
   // C) Active in-memory runs not yet flushed
   for (const r of runs.values()) {
     if (r.sessionId && !map.has(r.sessionId)) {
+      if (hiddenSet?.has(r.sessionId) && !isRunActive(r)) continue;
+      if (allowedSet && !allowedSet.has(r.sessionId) && !isRunActive(r)) continue;
       const meta = registry.sessions[r.sessionId] || {};
       map.set(r.sessionId, {
         sessionId: r.sessionId,
@@ -1341,6 +1382,7 @@ function listAllUnifiedSessions({
         pinned: Boolean(meta.pinned),
         hidden: Boolean(meta.hidden),
         cwd: r.cwd,
+        conversationId: meta.conversationId || r.conversationId || "",
         mtimeMs: r.startedAt,
         sizeBytes: 0,
         isHeadless: true,
@@ -1435,7 +1477,7 @@ function getUnifiedTelemetry(profSnap) {
     const cache = parsed.cumulativeCacheReadTokens || parsed.usage?.cacheReadTokens || 0;
     const out = parsed.cumulativeOutputTokens || parsed.usage?.outputTokens || 0;
     const drv = meta.driver || "dsh";
-    const mdl = meta.model || profSnap.defaultSelection?.model || "deepseek-v4.1-flash";
+    const mdl = meta.model || parsed.model || profSnap.defaultSelection?.model || "dsh";
     const mKey = mdl.includes("/") ? `${drv}/${mdl.split("/").slice(1).join("/")}` : `${drv}/${mdl}`;
     scanTokens += tok;
     scanInput += inp;
@@ -1512,6 +1554,8 @@ function getUnifiedTelemetry(profSnap) {
 function buildStateSnapshot({
   sessionId,
   scopeCwd = "",
+  scopeConversationId = "",
+  scopeMode = "",
   allProjects = false,
   headlessOnly = true,
   pluginOnly = true,
@@ -1519,8 +1563,27 @@ function buildStateSnapshot({
   maxItems = 180,
   ifNoneMatch = "",
 } = {}) {
-  const normScope = !allProjects && scopeCwd ? normalizeCwd(scopeCwd) : "";
+  const normConv = normalizeConversationId(scopeConversationId);
+  const rawScopeCwd = (scopeCwd || "").trim();
+  const normCwd = rawScopeCwd ? normalizeCwd(rawScopeCwd) : "";
+
+  let effectiveMode = scopeMode;
+  if (!["conversation", "project", "all"].includes(effectiveMode)) {
+    if (allProjects) effectiveMode = "all";
+    else if (normConv) effectiveMode = "conversation";
+    else if (normCwd) effectiveMode = "project";
+    else effectiveMode = "all";
+  }
+  if (effectiveMode === "conversation" && !normConv) {
+    effectiveMode = normCwd ? "project" : "all";
+  }
+  if (effectiveMode === "project" && !normCwd) {
+    effectiveMode = "all";
+  }
+
+  const normScope = effectiveMode === "project" ? normCwd : "";
   const activeIds = getActiveSessionIds();
+  const hiddenSetAll = includeHidden ? null : getHiddenSessionIdSet();
 
   let sessions = listAllUnifiedSessions({
     headlessOnly,
@@ -1531,7 +1594,9 @@ function buildStateSnapshot({
 
   const recentCwds = collectRecentCwds(sessions);
 
-  if (normScope) {
+  if (effectiveMode === "conversation" && normConv) {
+    sessions = sessions.filter((s) => s.conversationId === normConv);
+  } else if (normScope) {
     sessions = sessions.filter((s) => normalizeCwd(s.cwd) === normScope);
   }
 
@@ -1543,23 +1608,35 @@ function buildStateSnapshot({
   sessions = sessions.slice(0, 40);
 
   const scopedRunObjs = Array.from(runs.values())
-    .filter((r) => !normScope || normalizeCwd(r.cwd) === normScope)
-    .sort((a, b) => b.startedAt - a.startedAt)
+    .filter((r) => {
+      if (effectiveMode === "conversation" && normConv) return r.conversationId === normConv;
+      if (normScope) return normalizeCwd(r.cwd) === normScope;
+      return true;
+    })
+    .sort((a, b) => {
+      const aAct = isRunActive(a) ? 1 : 0;
+      const bAct = isRunActive(b) ? 1 : 0;
+      if (aAct !== bAct) return bAct - aAct;
+      return b.startedAt - a.startedAt;
+    })
     .slice(0, 8);
 
   let selectedId = sessionId || null;
+  if (selectedId && hiddenSetAll?.has(selectedId) && !activeIds.has(selectedId)) {
+    selectedId = null;
+  }
   if (selectedId) {
     const inList = sessions.some((s) => s.sessionId === selectedId);
-    const inRuns = scopedRunObjs.some((r) => r.sessionId === selectedId);
-    if (!inList && !inRuns) {
-      if (normScope || getHiddenSessionIdSet().has(selectedId)) {
+    const inActiveRuns = scopedRunObjs.some((r) => r.sessionId === selectedId && isRunActive(r));
+    if (!inList && !inActiveRuns) {
+      if (effectiveMode !== "all" || hiddenSetAll?.has(selectedId)) {
         selectedId = null;
       }
     }
   }
   if (!selectedId) {
     const latestScopedActive = scopedRunObjs.find(
-      (r) => r.sessionId && isRunActive(r) && !getHiddenSessionIdSet().has(r.sessionId),
+      (r) => r.sessionId && isRunActive(r) && !hiddenSetAll?.has(r.sessionId),
     );
     if (latestScopedActive?.sessionId) {
       selectedId = latestScopedActive.sessionId;
@@ -1576,8 +1653,10 @@ function buildStateSnapshot({
   const selectedEntry = sessions.find((s) => s.sessionId === selectedId);
   const etagParts = [
     selectedId || "",
+    effectiveMode,
+    normConv,
     normScope,
-    allProjects ? 1 : 0,
+    effectiveMode === "all" ? 1 : 0,
     selectedEntry?.mtimeMs || 0,
     selectedEntry?.sizeBytes || 0,
     sessions.length,
@@ -1605,8 +1684,10 @@ function buildStateSnapshot({
     return {
       unchanged: true,
       etag,
-      scopeCwd: normScope ? scopeCwd : "",
-      allProjects: !normScope,
+      scopeCwd: rawScopeCwd,
+      scopeConversationId: normConv,
+      scopeMode: effectiveMode,
+      allProjects: effectiveMode === "all",
       selectedSessionId: selectedId,
       activeRun,
       activeRuns,
@@ -1648,8 +1729,10 @@ function buildStateSnapshot({
   return {
     unchanged: false,
     etag,
-    scopeCwd: normScope ? scopeCwd : "",
-    allProjects: !normScope,
+    scopeCwd: rawScopeCwd,
+    scopeConversationId: normConv,
+    scopeMode: effectiveMode,
+    allProjects: effectiveMode === "all",
     selectedSessionId: selectedId,
     headlessOnly,
     pluginOnly,
@@ -1671,7 +1754,7 @@ function buildStateSnapshot({
 
 const server = new McpServer({
   name: "alilas",
-  version: "3.3.1",
+  version: "3.3.2",
 });
 
 registerAppResource(
@@ -1710,30 +1793,59 @@ registerAppTool(
   {
     title: "ALilaS",
     description:
-      "在 Antigravity 侧边栏打开或刷新 ALilaS 增强子代理面板。传入 session_id 或 cwd 自动按当前项目隔离显示。",
+      "在 Antigravity 侧边栏打开或刷新 ALilaS 增强子代理面板。传入 conversation_id 可按当前主对话隔离，传入 cwd 或 session_id 自动按当前项目隔离显示。",
     inputSchema: {
-      session_id: z.string().optional().describe("可选：指定会话 ID；自动反推项目目录隔离"),
+      session_id: z.string().optional().describe("可选：指定会话 ID；自动反推项目目录与所属主对话"),
       cwd: z.string().optional().describe("可选：当前项目目录，用于默认项目隔离"),
-      headless_only: z.boolean().optional().describe("可选：是否仅显示子代理会话（默认 true）"),
+      conversation_id: z.string().optional().describe("可选：宿主主对话 ID（如 Antigravity Conversation ID）或自定义分组 ID，传入后默认按当前主对话隔离"),
+      headless_only: z.boolean().optional().describe("可选：是否仅显示子代理会话（默认沿用持久化筛选）"),
       all_projects: z.boolean().optional().describe("可选：设为 true 显示跨所有项目会话"),
     },
     _meta: PANE_META,
   },
   async (args = {}) => {
+    const savedFilters = profileStore.getSnapshot().settings?.uiFilters || {};
+    const inferredConv =
+      args.all_projects === true
+        ? ""
+        : normalizeConversationId(args.conversation_id) ||
+          resolveConversationIdForSessionId(args.session_id);
     const inferredCwd =
       args.all_projects === true
         ? ""
         : (args.cwd || "").trim() || resolveCwdForSessionId(args.session_id);
+    const scopeMode =
+      args.all_projects === true
+        ? "all"
+        : inferredConv
+          ? "conversation"
+          : inferredCwd
+            ? "project"
+            : savedFilters.allProjects === false
+              ? "project"
+              : "all";
+    const effCwd =
+      inferredCwd ||
+      (scopeMode === "project" ? registry.recentCwds[0] || "" : "");
     const snap = buildStateSnapshot({
       sessionId: args.session_id,
-      scopeCwd: inferredCwd,
-      allProjects: args.all_projects === true || !inferredCwd,
-      headlessOnly: args.headless_only ?? true,
+      scopeCwd: effCwd,
+      scopeConversationId: inferredConv,
+      scopeMode,
+      allProjects: scopeMode === "all",
+      headlessOnly: args.headless_only ?? (savedFilters.headlessOnly ?? true),
+      pluginOnly: savedFilters.pluginOnly ?? true,
+      includeHidden: savedFilters.includeHidden ?? false,
       maxItems: 40,
     });
     const s = snap.session;
     const label = s ? s.alias || s.title : "";
-    const scopeHint = snap.scopeCwd ? `（项目隔离: ${snap.scopeCwd}）` : "（全部项目）";
+    const scopeHint =
+      snap.scopeMode === "conversation" && snap.scopeConversationId
+        ? `（主对话隔离: ${snap.scopeConversationId.slice(0, 12)}）`
+        : snap.scopeMode === "project" && snap.scopeCwd
+          ? `（项目隔离: ${snap.scopeCwd}）`
+          : "（全部项目）";
     const summary = s
       ? `已打开 ALilaS 面板${scopeHint}：会话 ${s.sessionId} [${s.driver}/${s.model || "default"}]（${label}），思考 ${s.stats.reasoningCount} · 工具 ${s.stats.toolCallCount} · 回复 ${s.stats.textCount}。`
       : `已打开 ALilaS 面板${scopeHint}，当前暂无会话记录。`;
@@ -1742,6 +1854,8 @@ registerAppTool(
       structuredContent: {
         selectedSessionId: snap.selectedSessionId,
         scopeCwd: snap.scopeCwd,
+        scopeConversationId: snap.scopeConversationId,
+        scopeMode: snap.scopeMode,
         allProjects: snap.allProjects,
         headlessOnly: snap.headlessOnly,
         activeRun: snap.activeRun,
@@ -1763,6 +1877,7 @@ registerAppTool(
       task: z.string().min(1).describe("任务说明书（背景、目标文件绝对路径、允许/禁止边界、验收标准）"),
       session_id: z.string().optional().describe("可选：复用已有会话 ID；新主题留空"),
       cwd: z.string().optional().describe("新建会话时的工作目录（务必传当前项目目录）"),
+      conversation_id: z.string().optional().describe("可选：宿主主对话 ID（如 Antigravity Conversation ID），用于按主对话隔离会话列表"),
       driver: z
         .enum(["auto", "agy", "dsh", "claude", "codex", "direct"])
         .optional()
@@ -1801,6 +1916,7 @@ registerAppTool(
         task: args.task,
         sessionId: args.session_id,
         cwd: args.cwd,
+        conversationId: args.conversation_id,
         driver: args.driver,
         model: args.model,
         effort: args.effort,
@@ -1816,14 +1932,17 @@ registerAppTool(
       ]);
 
       const info = serializeRun(run);
+      const openPaneHint = info.conversationId
+        ? `alilas_open_pane(session_id="${info.sessionId || ""}", cwd="${info.cwd}", conversation_id="${info.conversationId}")`
+        : `alilas_open_pane(session_id="${info.sessionId || ""}", cwd="${info.cwd}")`;
       const text = [
         `已启动 ALilaS 任务（run_id: ${info.runId}）`,
         `引擎: ${info.driver} | 模型: ${info.model || "default"} (${info.effort}) | 模式: ${info.permissionMode}`,
-        `session_id: ${info.sessionId || "初始化中..."} | cwd: ${info.cwd}`,
+        `session_id: ${info.sessionId || "初始化中..."} | cwd: ${info.cwd}${info.conversationId ? ` | conversation_id: ${info.conversationId}` : ""}`,
         `状态: ${info.status} (${info.phase}) | 无活动告警阈值: ${info.idleTimeoutSec}s`,
         info.error
           ? `错误: ${info.error}`
-          : `建议调用 alilas_open_pane(session_id="${info.sessionId || ""}", cwd="${info.cwd}") 同步右侧大窗，再调用 alilas_wait_task(run_id="${info.runId}") 分段等待。`,
+          : `建议调用 ${openPaneHint} 同步右侧大窗，再调用 alilas_wait_task(run_id="${info.runId}") 分段等待。`,
       ].join("\n");
 
       return {
@@ -1831,6 +1950,8 @@ registerAppTool(
         structuredContent: {
           selectedSessionId: info.sessionId,
           scopeCwd: info.cwd,
+          scopeConversationId: info.conversationId || "",
+          scopeMode: info.conversationId ? "conversation" : "project",
           allProjects: false,
           headlessOnly: true,
           activeRun: info,
@@ -2011,22 +2132,25 @@ server.registerTool(
   "alilas_list_sessions",
   {
     title: "列出 ALilaS 会话",
-    description: "列出各引擎子代理会话，支持按 cwd 过滤当前项目。",
+    description: "列出各引擎子代理会话，支持按 cwd 或 conversation_id 过滤。",
     inputSchema: {
       cwd: z.string().optional().describe("可选：仅列出指定项目目录的会话"),
+      conversation_id: z.string().optional().describe("可选：仅列出指定主对话 ID 派生的会话"),
       headless_only: z.boolean().optional().describe("默认 true"),
       limit: z.number().int().min(1).max(50).optional().describe("返回条数，默认 15"),
     },
   },
-  async ({ cwd, headless_only = true, limit = 15 } = {}) => {
+  async ({ cwd, conversation_id, headless_only = true, limit = 15 } = {}) => {
     const normFilter = cwd ? normalizeCwd(cwd) : "";
+    const normConv = normalizeConversationId(conversation_id);
     let list = listAllUnifiedSessions({
       headlessOnly: headless_only,
       pluginOnly: false,
       includeHidden: false,
       activeIds: getActiveSessionIds(),
     });
-    if (normFilter) list = list.filter((s) => normalizeCwd(s.cwd) === normFilter);
+    if (normConv) list = list.filter((s) => s.conversationId === normConv);
+    else if (normFilter) list = list.filter((s) => normalizeCwd(s.cwd) === normFilter);
     list.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
     list = list.slice(0, limit);
     const text = list.length
@@ -2051,10 +2175,12 @@ registerAppTool(
   "alilas_poll_state",
   {
     title: "轮询 ALilaS 状态（App 内部）",
-    description: "按项目隔离轮询会话、运行态、逐字流、驱动模型目录与遥测指标。",
+    description: "按主对话或项目隔离轮询会话、运行态、逐字流、驱动模型目录与遥测指标。",
     inputSchema: {
       session_id: z.string().optional(),
       scope_cwd: z.string().optional(),
+      scope_conversation_id: z.string().optional(),
+      scope_mode: z.enum(["conversation", "project", "all"]).optional(),
       all_projects: z.boolean().optional(),
       headless_only: z.boolean().optional(),
       plugin_only: z.boolean().optional(),
@@ -2068,7 +2194,9 @@ registerAppTool(
     const snap = buildStateSnapshot({
       sessionId: args.session_id,
       scopeCwd: args.scope_cwd || "",
-      allProjects: args.all_projects ?? !args.scope_cwd,
+      scopeConversationId: args.scope_conversation_id || "",
+      scopeMode: args.scope_mode || "",
+      allProjects: args.all_projects ?? (!args.scope_cwd && !args.scope_conversation_id),
       headlessOnly: args.headless_only ?? true,
       pluginOnly: args.plugin_only ?? true,
       includeHidden: args.include_hidden ?? false,
@@ -2093,6 +2221,7 @@ registerAppTool(
       task: z.string().min(1),
       session_id: z.string().optional(),
       cwd: z.string().optional(),
+      conversation_id: z.string().optional(),
       driver: z.enum(["auto", "agy", "dsh", "claude", "codex", "direct"]).optional(),
       model: z.string().optional(),
       effort: z.string().optional(),
@@ -2108,6 +2237,7 @@ registerAppTool(
         task: args.task,
         sessionId: args.session_id,
         cwd: args.cwd,
+        conversationId: args.conversation_id,
         driver: args.driver,
         model: args.model,
         effort: args.effort,
@@ -2229,6 +2359,15 @@ registerAppTool(
         .object({
           idleTimeoutSec: z.number().int().min(60).max(600).optional(),
           scanDshDesktop: z.boolean().optional(),
+          uiFilters: z
+            .object({
+              allProjects: z.boolean().optional(),
+              pluginOnly: z.boolean().optional(),
+              headlessOnly: z.boolean().optional(),
+              includeHidden: z.boolean().optional(),
+              scopeMode: z.enum(["conversation", "project", "all"]).optional(),
+            })
+            .optional(),
         })
         .optional(),
       profile: z
@@ -2303,7 +2442,9 @@ registerAppTool(
       getDetectedDrivers(true);
     } else if (args.action === "update_settings" && args.settings) {
       profileStore.updateSettings(args.settings);
-      getDetectedDrivers(true);
+      if (typeof args.settings.scanDshDesktop === "boolean") {
+        getDetectedDrivers(true);
+      }
     } else if (args.action === "refresh_drivers") {
       getDetectedDrivers(true);
     }

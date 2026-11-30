@@ -31,6 +31,13 @@ export function createProfileStore(dataDir) {
       settings: {
         idleTimeoutSec: 180,
         scanDshDesktop: true,
+        uiFilters: {
+          allProjects: true,
+          pluginOnly: true,
+          headlessOnly: true,
+          includeHidden: false,
+          scopeMode: "conversation",
+        },
       },
       customProfiles: [],
       telemetry: {
@@ -62,7 +69,16 @@ export function createProfileStore(dataDir) {
           return {
             version: 2,
             defaultSelection: { ...base.defaultSelection, ...(raw.defaultSelection || {}) },
-            settings: { ...base.settings, ...(raw.settings || {}) },
+            settings: {
+              ...base.settings,
+              ...(raw.settings || {}),
+              uiFilters: {
+                ...base.settings.uiFilters,
+                ...(raw.settings?.uiFilters && typeof raw.settings.uiFilters === "object"
+                  ? raw.settings.uiFilters
+                  : {}),
+              },
+            },
             customProfiles: Array.isArray(raw.customProfiles) ? raw.customProfiles : [],
             telemetry: {
               ...base.telemetry,
@@ -105,7 +121,10 @@ export function createProfileStore(dataDir) {
   function getSnapshot() {
     return {
       defaultSelection: { ...data.defaultSelection },
-      settings: { ...data.settings },
+      settings: {
+        ...data.settings,
+        uiFilters: { ...(data.settings.uiFilters || defaultData().settings.uiFilters) },
+      },
       customProfiles: data.customProfiles.map((p) => ({ ...p })),
       telemetry: {
         ...data.telemetry,
@@ -141,8 +160,31 @@ export function createProfileStore(dataDir) {
         changed = true;
       }
     }
+    if (partial.uiFilters && typeof partial.uiFilters === "object") {
+      if (!data.settings.uiFilters || typeof data.settings.uiFilters !== "object") {
+        data.settings.uiFilters = defaultData().settings.uiFilters;
+      }
+      const f = partial.uiFilters;
+      for (const k of ["allProjects", "pluginOnly", "headlessOnly", "includeHidden"]) {
+        if (typeof f[k] === "boolean" && data.settings.uiFilters[k] !== f[k]) {
+          data.settings.uiFilters[k] = f[k];
+          changed = true;
+        }
+      }
+      if (
+        typeof f.scopeMode === "string" &&
+        ["conversation", "project", "all"].includes(f.scopeMode) &&
+        data.settings.uiFilters.scopeMode !== f.scopeMode
+      ) {
+        data.settings.uiFilters.scopeMode = f.scopeMode;
+        changed = true;
+      }
+    }
     if (changed) save(data);
-    return { ...data.settings };
+    return {
+      ...data.settings,
+      uiFilters: { ...(data.settings.uiFilters || defaultData().settings.uiFilters) },
+    };
   }
 
   function sanitizeEffortMap(rawMap) {

@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/Engines-AGY%20%7C%20DSH%20%7C%20Claude%20%7C%20Codex%20%7C%20Direct-34D399?style=flat-square" alt="5 Engines" />
   <img src="https://img.shields.io/badge/MCP%20Apps-SEP--1865-60A5FA?style=flat-square" alt="MCP App" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.15-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node 22+" />
-  <img src="https://img.shields.io/badge/Version-3.3.1-A78BFA?style=flat-square" alt="v3.3.1" />
+  <img src="https://img.shields.io/badge/Version-3.3.2-A78BFA?style=flat-square" alt="v3.3.2" />
   <img src="https://img.shields.io/badge/License-MIT-FBBF24?style=flat-square" alt="MIT License" />
 </p>
 
@@ -31,7 +31,7 @@
 
 ### 1. 统一多引擎调度层（`AGY` · `DSH` · `Claude` · `Codex` · `Direct API`）
 - **Antigravity Native (`agy`)**：动态探测全量原生模型（Gemini 4 Neon / Carbon / Argon / Hydrogen、Orchestrator、Claude Opus / Sonnet 5.5、GPT-OSS 120B），按基名自动归类并折叠 **Thinking Effort** 推理档位，无需额外配置外部 API Key。
-- **DeepSeek Harness (`dsh`)**：采用官方 Mode A 无头执行与零侵入本地 Cordis 探针（`stream_probe.mjs`）；内置只读配置解析器，完整继承 `~/.dsh/profiles/desktop/cordis.patch.yml` 的 `contextWindow`、`input` 视觉能力、`reasoningEfforts` 映射及官方 `sandbox-policy: read-only` 沙箱，并在时间线清晰着色标注 `DSH 系统注入`。
+- **DeepSeek Harness (`dsh`)**：采用官方 Mode A 无头执行与零侵入本地 Cordis 探针（`stream_probe.mjs`），完整兼容 `DSH_HOME` 环境变量；内置只读配置解析器，自动合并发现 `$DSH_HOME/profiles/{desktop,web,headless}/cordis.patch.yml` 的 `contextWindow`、`input` 视觉能力、`reasoningEfforts` 映射及官方 `sandbox-policy: read-only` 沙箱，并在时间线清晰着色标注 `DSH 系统注入`。
 - **Claude Code (`claude`) & Codex CLI (`codex`)**：原生对接 `stream-json` 与 `exec --json` 协议，自动探测本机 `~/.claude/settings.json` 与 `~/.codex/config.toml` 当前生效模型，无缝兼容官方登录态与 **CCSwitch** 中转配置。
 - **直连 API（`direct`，零外部 CLI · 无第三方注入）**：内置零依赖 Node 22 SSE 无头工作器，支持 **OpenAI Chat Completions** / **OpenAI Responses** / **Anthropic Messages** 三协议，自带精简工作区工具环（`read_file` / `list_dir` / `grep_search` / `run_command` / `edit_file` / `write_file` 及按勾选按需开放的 `read_image` 识图工具）。
 

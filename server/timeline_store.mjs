@@ -48,7 +48,7 @@ export function createTimelineStore(dataDir) {
     }
   }
 
-  function ensure({ sessionId, driver, model, effort, cwd, contextWindow, title }) {
+  function ensure({ sessionId, driver, model, effort, cwd, contextWindow, title, conversationId }) {
     let doc = load(sessionId);
     if (!doc) {
       doc = {
@@ -58,6 +58,7 @@ export function createTimelineStore(dataDir) {
         model: model || "",
         effort: effort || "",
         cwd: cwd || "",
+        conversationId: conversationId || "",
         contextWindow: contextWindow || 200_000,
         title: title || sessionId,
         createdAt: Date.now(),
@@ -85,6 +86,7 @@ export function createTimelineStore(dataDir) {
       if (model) doc.model = model;
       if (effort) doc.effort = effort;
       if (cwd && !doc.cwd) doc.cwd = cwd;
+      if (conversationId && !doc.conversationId) doc.conversationId = conversationId;
       if (contextWindow) doc.contextWindow = contextWindow;
     }
     return doc;
@@ -124,6 +126,7 @@ export function createTimelineStore(dataDir) {
       model: doc.model || "",
       effort: doc.effort || "",
       cwd: doc.cwd || "",
+      conversationId: doc.conversationId || "",
       contextWindow: doc.contextWindow || 200_000,
       title: doc.title || doc.sessionId,
       createdAt: doc.createdAt,

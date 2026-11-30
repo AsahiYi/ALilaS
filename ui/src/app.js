@@ -6,7 +6,7 @@ import {
 import { z } from "zod";
 import { escapeHtml, renderMarkdown } from "./markdown.js";
 
-const app = new App({ name: "alilas", version: "3.3.1" }, {});
+const app = new App({ name: "alilas", version: "3.3.2" }, {});
 
 const API_LABELS = {
   "openai-completions": "OpenAI Chat",
@@ -61,16 +61,21 @@ function createDefaultDirectDraft() {
 const state = {
   selectedSessionId: null,
   scopeCwd: "",
+  scopeConversationId: "",
+  scopeMode: "all", // "conversation" | "project" | "all"
   allProjects: true,
   headlessOnly: true,
   pluginOnly: true,
   includeHidden: false,
+  filtersHydrated: false,
+  userTouchedScope: false,
+  explicitToolScope: false,
   sessions: [],
   recentCwds: [],
   drivers: [],
   customProfiles: [],
   defaultSelection: { driver: "", model: "", effort: "high", profileId: "" },
-  settings: { idleTimeoutSec: 180, scanDshDesktop: true },
+  settings: { idleTimeoutSec: 180, scanDshDesktop: true, uiFilters: null },
   telemetry: {
     allTimeTokens: 0,
     allTimeInputTokens: 0,
@@ -122,6 +127,8 @@ const state = {
   renderedCardSigs: new Map(),
   pollTimer: null,
   polling: false,
+  pollSeq: 0,
+  pendingForcePoll: false,
   canMessageHost: false,
   canUpdateContext: false,
   canOpenLinks: false,
@@ -134,6 +141,88 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+const FILTER_STORAGE_KEY = "alilas_ui_filters_v1";
+
+function readLocalFilters() {
+  try {
+    const raw = window.localStorage?.getItem(FILTER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalFilters(filters) {
+  try {
+    window.localStorage?.setItem(FILTER_STORAGE_KEY, JSON.stringify(filters));
+  } catch {
+    // Sandboxed MCP App iframe may restrict localStorage; server persistence handles durability
+  }
+}
+
+function currentUiFiltersPayload() {
+  return {
+    allProjects: state.scopeMode === "all",
+    scopeMode: state.scopeMode,
+    pluginOnly: Boolean(state.pluginOnly),
+    headlessOnly: Boolean(state.headlessOnly),
+    includeHidden: Boolean(state.includeHidden),
+  };
+}
+
+function persistUiFilters() {
+  const payload = currentUiFiltersPayload();
+  writeLocalFilters(payload);
+  if (state.isInline) return;
+  app
+    .callServerTool({
+      name: "alilas_ui_manage_profiles",
+      arguments: { action: "update_settings", settings: { uiFilters: payload } },
+    })
+    .catch(() => {});
+}
+
+function hydrateUiFiltersFromSettings(uiFilters) {
+  if (state.filtersHydrated || state.isInline || !uiFilters || typeof uiFilters !== "object") {
+    return false;
+  }
+  state.filtersHydrated = true;
+  let changed = false;
+
+  if (typeof uiFilters.pluginOnly === "boolean" && state.pluginOnly !== uiFilters.pluginOnly) {
+    state.pluginOnly = uiFilters.pluginOnly;
+    changed = true;
+  }
+  if (typeof uiFilters.headlessOnly === "boolean" && state.headlessOnly !== uiFilters.headlessOnly) {
+    state.headlessOnly = uiFilters.headlessOnly;
+    changed = true;
+  }
+  if (state.pluginOnly && !state.headlessOnly) {
+    state.headlessOnly = true;
+  }
+  if (typeof uiFilters.includeHidden === "boolean" && state.includeHidden !== uiFilters.includeHidden) {
+    state.includeHidden = uiFilters.includeHidden;
+    changed = true;
+  }
+
+  if (!state.explicitToolScope && !state.userTouchedScope) {
+    const wantProject = uiFilters.allProjects === false || uiFilters.scopeMode === "project";
+    if (wantProject && state.scopeMode === "all") {
+      const targetCwd = state.scopeCwd || state.session?.cwd || state.recentCwds[0] || "";
+      if (targetCwd) {
+        state.scopeCwd = targetCwd;
+        state.scopeMode = "project";
+        state.allProjects = false;
+        changed = true;
+      }
+    }
+  }
+  writeLocalFilters(currentUiFiltersPayload());
+  return changed;
+}
 
 // ---------------------------------------------------------------- Helpers
 
@@ -667,7 +756,61 @@ function renderManageBar() {
   const bar = $("manage-bar");
   bar.style.display = state.showManageBar ? "flex" : "none";
   $("btn-more").classList.toggle("active", state.showManageBar);
-  $("chk-all-projects").checked = state.allProjects;
+
+  // Sync scope pills & project switcher
+  const convBtn = $("scope-btn-conv");
+  const projBtn = $("scope-btn-proj");
+  const allBtn = $("scope-btn-all");
+  const cwdSel = $("scope-cwd-select");
+  const hasConv = Boolean(state.scopeConversationId);
+  if (convBtn) {
+    convBtn.style.display = hasConv ? "inline-flex" : "none";
+    convBtn.classList.toggle("active", hasConv && state.scopeMode === "conversation");
+    convBtn.title = hasConv
+      ? `仅显示当前主对话（${state.scopeConversationId.slice(0, 12)}…）派生的子代理会话`
+      : "仅显示当前主对话派生的子代理会话";
+  }
+  if (projBtn) projBtn.classList.toggle("active", state.scopeMode === "project");
+  if (allBtn) allBtn.classList.toggle("active", state.scopeMode === "all");
+
+  if (cwdSel) {
+    const cwds = [];
+    const seen = new Set();
+    const pushCwd = (c) => {
+      if (!c) return;
+      const key = c.replace(/[\\/]+$/, "").toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      cwds.push(c);
+    };
+    pushCwd(state.scopeCwd);
+    for (const c of state.recentCwds) pushCwd(c);
+    if (state.scopeMode === "project" && cwds.length > 0) {
+      cwdSel.style.display = "inline-block";
+      const sig = cwds.join("|");
+      if (cwdSel.dataset.sig !== sig) {
+        cwdSel.dataset.sig = sig;
+        cwdSel.innerHTML = cwds
+          .map(
+            (c) =>
+              `<option value="${escapeHtml(c)}" title="${escapeHtml(c)}">${escapeHtml(
+                shortProjectName(c, "") || c,
+              )}</option>`,
+          )
+          .join("");
+      }
+      const targetVal = state.scopeCwd || cwds[0];
+      if (targetVal && cwdSel.value !== targetVal) cwdSel.value = targetVal;
+      cwdSel.title = targetVal ? `当前过滤项目: ${targetVal}` : "切换要过滤的项目目录";
+    } else {
+      cwdSel.style.display = "none";
+    }
+  }
+
+  // Sync all filter checkboxes
+  $("chk-plugin-only").checked = Boolean(state.pluginOnly);
+  $("chk-include-desktop").checked = !state.headlessOnly;
+  $("chk-show-hidden").checked = Boolean(state.includeHidden);
 
   const cur = state.sessions.find((s) => s.sessionId === state.selectedSessionId);
   const pinBtn = $("btn-pin-session");
@@ -859,10 +1002,12 @@ function buildSettingsModelListHtml() {
 
       const isOpen = Boolean(q) || state.expandedProviders.has(p.key);
       const hasSelected = activeProvKey === p.key && !state.selection.profileId;
+      const srcLabels = { plugin: "插件", desktop: "桌面", web: "Web", headless: "Headless" };
+      const srcLabel = srcLabels[p.source] || p.source || "本地";
       const srcTag =
         p.source === "plugin"
-          ? `<span class="pop-badge plugin">插件</span>`
-          : `<span class="pop-badge">桌面</span>`;
+          ? `<span class="pop-badge plugin">${srcLabel}</span>`
+          : `<span class="pop-badge">${escapeHtml(srcLabel)}</span>`;
 
       const rowsHtml = isOpen
         ? `<div class="pop-group-list">${matchedModels
@@ -1645,7 +1790,7 @@ function renderSettingsView() {
           </div>
         </div>
         <label class="chk-label" style="justify-content:space-between;width:100%;">
-          <span>自动扫描 DSH 桌面端上游（只读）</span>
+          <span>自动扫描 DSH 本地配置上游（desktop / web / headless，只读）</span>
           <input id="set-scan-dsh" type="checkbox" ${state.settings.scanDshDesktop !== false ? "checked" : ""} />
         </label>
       </div>
@@ -1806,7 +1951,7 @@ function renderOverlayView(force = false) {
     titleEl.innerHTML = `
       <span class="ov-icon">${OV_ICONS.settings}</span>
       <span>模型与设置</span>
-      <span class="ov-sub">v3.3.1</span>`;
+      <span class="ov-sub">v3.3.2</span>`;
     bodyEl.innerHTML = renderSettingsView();
     const newList = $("settings-model-list");
     if (newList) newList.scrollTop = prevListScroll;
@@ -2452,15 +2597,32 @@ function renderAll(forceFullTimeline = false) {
 // ---------------------------------------------------------------- Polling
 
 async function pollState(force = false) {
-  if (state.polling) return;
+  if (force) {
+    state.pollSeq++;
+    state.lastEtag = "";
+  }
+  if (state.polling) {
+    if (force) state.pendingForcePoll = true;
+    return;
+  }
   state.polling = true;
+  const reqSeq = state.pollSeq;
   try {
+    const scopeMode =
+      state.scopeMode === "conversation" && !state.scopeConversationId
+        ? state.scopeCwd
+          ? "project"
+          : "all"
+        : state.scopeMode;
     const res = await app.callServerTool({
       name: "alilas_poll_state",
       arguments: {
         session_id: state.selectedSessionId || undefined,
-        scope_cwd: state.allProjects ? undefined : state.scopeCwd || undefined,
-        all_projects: state.allProjects,
+        scope_cwd: scopeMode === "project" ? state.scopeCwd || undefined : undefined,
+        scope_conversation_id:
+          scopeMode === "conversation" ? state.scopeConversationId || undefined : undefined,
+        scope_mode: scopeMode,
+        all_projects: scopeMode === "all",
         headless_only: state.headlessOnly,
         plugin_only: state.pluginOnly,
         include_hidden: state.includeHidden,
@@ -2468,6 +2630,8 @@ async function pollState(force = false) {
         if_none_match: force ? "" : state.lastEtag,
       },
     });
+    // Discard stale response if a newer forced user action occurred while in flight
+    if (reqSeq !== state.pollSeq) return;
     const snap = res?.structuredContent;
     if (snap) {
       state.consecutivePollFailures = 0;
@@ -2506,10 +2670,15 @@ async function pollState(force = false) {
         if (snap.defaultSelection) state.defaultSelection = snap.defaultSelection;
         state.selectedSessionId = snap.selectedSessionId || null;
         state.session = snap.session || null;
+        const needRePoll = hydrateUiFiltersFromSettings(snap.settings?.uiFilters);
         renderAll(force);
+        if (needRePoll) {
+          state.pendingForcePoll = true;
+        }
       }
     }
   } catch (e) {
+    if (reqSeq !== state.pollSeq) return;
     state.consecutivePollFailures++;
     const rawMsg = e?.message || String(e);
     const isTransport = /failed to fetch|network|aborted|timeout|mcp error 2/i.test(rawMsg);
@@ -2522,7 +2691,12 @@ async function pollState(force = false) {
     }
   } finally {
     state.polling = false;
-    scheduleNextPoll();
+    if (state.pendingForcePoll) {
+      state.pendingForcePoll = false;
+      pollState(true);
+    } else {
+      scheduleNextPoll();
+    }
   }
 }
 
@@ -3077,7 +3251,7 @@ function bindEvents() {
       if (res?.structuredContent?.settings) state.settings = res.structuredContent.settings;
       if (res?.structuredContent?.drivers) state.drivers = res.structuredContent.drivers;
       state.lastEtag = "";
-      showToast(checked ? "已开启 DSH 桌面端上游扫描" : "已关闭 DSH 桌面端上游扫描");
+      showToast(checked ? "已开启 DSH 本地配置上游扫描" : "已关闭 DSH 本地配置上游扫描");
       renderOverlayView(true);
     }
   });
@@ -3105,38 +3279,76 @@ function bindEvents() {
     renderManageBar();
   });
 
-  $("chk-all-projects").addEventListener("change", (e) => {
-    state.allProjects = e.target.checked;
-    if (!state.allProjects && !state.scopeCwd && state.session?.cwd) {
-      state.scopeCwd = state.session.cwd;
+  $("manage-bar").addEventListener("click", (e) => {
+    const pill = e.target.closest("[data-scope-mode]");
+    if (!pill) return;
+    const mode = pill.getAttribute("data-scope-mode");
+    if (!["conversation", "project", "all"].includes(mode)) return;
+    if (mode === "conversation" && !state.scopeConversationId) return;
+    state.userTouchedScope = true;
+    state.filtersHydrated = true;
+    if (mode === "project") {
+      if (!state.scopeCwd) {
+        state.scopeCwd = state.session?.cwd || state.recentCwds[0] || "";
+      }
+      if (!state.scopeCwd) {
+        showToast("暂无可筛选的项目目录");
+        return;
+      }
+      state.scopeMode = "project";
+      state.allProjects = false;
+    } else if (mode === "conversation") {
+      state.scopeMode = "conversation";
+      state.allProjects = false;
+    } else {
+      state.scopeMode = "all";
+      state.allProjects = true;
     }
-    state.lastEtag = "";
+    persistUiFilters();
+    renderManageBar();
+    pollState(true);
+  });
+
+  $("scope-cwd-select").addEventListener("change", (e) => {
+    const val = (e.target.value || "").trim();
+    if (!val) return;
+    state.userTouchedScope = true;
+    state.filtersHydrated = true;
+    state.scopeCwd = val;
+    state.scopeMode = "project";
+    state.allProjects = false;
+    state.selectedSessionId = null;
+    persistUiFilters();
+    renderManageBar();
     pollState(true);
   });
 
   $("chk-plugin-only").addEventListener("change", (e) => {
+    state.filtersHydrated = true;
     state.pluginOnly = e.target.checked;
     if (state.pluginOnly) {
       state.headlessOnly = true;
       $("chk-include-desktop").checked = false;
     }
-    state.lastEtag = "";
+    persistUiFilters();
     pollState(true);
   });
 
   $("chk-include-desktop").addEventListener("change", (e) => {
+    state.filtersHydrated = true;
     state.headlessOnly = !e.target.checked;
     if (e.target.checked) {
       state.pluginOnly = false;
       $("chk-plugin-only").checked = false;
     }
-    state.lastEtag = "";
+    persistUiFilters();
     pollState(true);
   });
 
   $("chk-show-hidden").addEventListener("change", (e) => {
+    state.filtersHydrated = true;
     state.includeHidden = e.target.checked;
-    state.lastEtag = "";
+    persistUiFilters();
     pollState(true);
   });
 
@@ -3276,7 +3488,11 @@ function bindEvents() {
       forceNew || switchingDriver || !state.session?.isHeadless
         ? undefined
         : state.selectedSessionId || undefined;
-    const cwd = sid ? undefined : $("cwd-input").value.trim() || state.session?.cwd || undefined;
+    const cwd = sid ? undefined : $("cwd-input").value.trim() || state.scopeCwd || state.session?.cwd || undefined;
+    const convId =
+      !sid && state.scopeConversationId && state.scopeMode === "conversation"
+        ? state.scopeConversationId
+        : undefined;
     input.value = "";
     try {
       const res = await app.callServerTool({
@@ -3285,6 +3501,7 @@ function bindEvents() {
           task,
           session_id: sid,
           cwd,
+          conversation_id: convId,
           driver: chosen.driver || undefined,
           model: chosen.model || undefined,
           effort: chosen.effort || undefined,
@@ -3299,7 +3516,7 @@ function bindEvents() {
       }
       const run = res?.structuredContent?.run;
       if (run?.sessionId) state.selectedSessionId = run.sessionId;
-      if (!sid && run?.cwd && !state.allProjects) state.scopeCwd = run.cwd;
+      if (!sid && run?.cwd && state.scopeMode === "project") state.scopeCwd = run.cwd;
       state.activeRun = run || state.activeRun;
       $("chk-new-session").checked = false;
       state.lastEtag = "";
@@ -3363,11 +3580,27 @@ function applyTheme(ctx) {
 
 app.ontoolinput = ({ arguments: args }) => {
   if (args?.session_id) state.selectedSessionId = args.session_id;
+  if (args?.conversation_id) {
+    state.scopeConversationId = String(args.conversation_id).trim();
+    state.scopeMode = "conversation";
+    state.allProjects = false;
+    state.explicitToolScope = true;
+  }
   if (args?.cwd) {
     state.scopeCwd = args.cwd;
+    if (!state.scopeConversationId || state.scopeMode !== "conversation") {
+      state.scopeMode = "project";
+    }
     state.allProjects = false;
+    state.explicitToolScope = true;
   }
-  if (typeof args?.all_projects === "boolean") state.allProjects = args.all_projects;
+  if (typeof args?.all_projects === "boolean") {
+    state.allProjects = args.all_projects;
+    if (args.all_projects) {
+      state.scopeMode = "all";
+      state.explicitToolScope = true;
+    }
+  }
   if (typeof args?.headless_only === "boolean") {
     state.headlessOnly = args.headless_only;
     $("chk-include-desktop").checked = !state.headlessOnly;
@@ -3377,16 +3610,32 @@ app.ontoolinput = ({ arguments: args }) => {
 app.ontoolresult = (result) => {
   const sc = result?.structuredContent;
   if (sc?.selectedSessionId) state.selectedSessionId = sc.selectedSessionId;
-  if (typeof sc?.scopeCwd === "string") state.scopeCwd = sc.scopeCwd;
-  if (typeof sc?.allProjects === "boolean") state.allProjects = sc.allProjects;
+  if (typeof sc?.scopeCwd === "string" && sc.scopeCwd) state.scopeCwd = sc.scopeCwd;
+  if (typeof sc?.scopeConversationId === "string" && sc.scopeConversationId) {
+    state.scopeConversationId = sc.scopeConversationId;
+  }
+  if (["conversation", "project", "all"].includes(sc?.scopeMode)) {
+    state.scopeMode = sc.scopeMode;
+    state.allProjects = sc.scopeMode === "all";
+    if (sc.scopeConversationId || sc.scopeCwd) state.explicitToolScope = true;
+  } else if (typeof sc?.allProjects === "boolean") {
+    state.allProjects = sc.allProjects;
+    state.scopeMode = sc.allProjects ? "all" : state.scopeConversationId ? "conversation" : "project";
+  }
   if (sc?.activeRun) state.activeRun = sc.activeRun;
-  state.lastEtag = "";
   pollState(true);
 };
 
 app.onhostcontextchanged = (ctx) => applyTheme(ctx);
 
 async function init() {
+  const localF = readLocalFilters();
+  if (localF) {
+    if (typeof localF.pluginOnly === "boolean") state.pluginOnly = localF.pluginOnly;
+    if (typeof localF.headlessOnly === "boolean") state.headlessOnly = localF.headlessOnly;
+    if (state.pluginOnly && !state.headlessOnly) state.headlessOnly = true;
+    if (typeof localF.includeHidden === "boolean") state.includeHidden = localF.includeHidden;
+  }
   bindEvents();
   window.addEventListener("resize", () => {
     try {
@@ -3401,6 +3650,7 @@ async function init() {
   state.canMessageHost = Boolean(caps?.message);
   state.canUpdateContext = Boolean(caps?.updateModelContext);
   state.canOpenLinks = Boolean(caps?.openLinks);
+  renderManageBar();
   renderComposerState();
   await pollState(true);
 }

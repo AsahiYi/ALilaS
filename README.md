@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/Engines-AGY%20%7C%20DSH%20%7C%20Claude%20%7C%20Codex%20%7C%20Direct-34D399?style=flat-square" alt="5 Engines" />
   <img src="https://img.shields.io/badge/MCP%20Apps-SEP--1865-60A5FA?style=flat-square" alt="MCP App" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.15-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node 22+" />
-  <img src="https://img.shields.io/badge/Version-3.3.1-A78BFA?style=flat-square" alt="v3.3.1" />
+  <img src="https://img.shields.io/badge/Version-3.3.2-A78BFA?style=flat-square" alt="v3.3.2" />
   <img src="https://img.shields.io/badge/License-MIT-FBBF24?style=flat-square" alt="MIT License" />
 </p>
 
@@ -31,7 +31,7 @@ It unifies **Antigravity Native (`agy`)**, **DeepSeek Harness (`dsh`)**, **Claud
 
 ### 1. Unified Multi-Engine Orchestration (`AGY` · `DSH` · `Claude` · `Codex` · `Direct API`)
 - **Antigravity Native (`agy`)**: Auto-discovers all native Antigravity models via `agy models` (Gemini 4 Neon / Carbon / Argon / Hydrogen, Orchestrator, Claude Opus / Sonnet 5.5, GPT-OSS 120B), deduplicating variants by base model with inline **Thinking Effort** controls — zero extra API keys required.
-- **DeepSeek Harness (`dsh`)**: Mode A headless execution paired with a non-invasive local Cordis streaming probe (`stream_probe.mjs`) and read-only YAML discovery from `~/.dsh/profiles/desktop/cordis.patch.yml` (preserving exact `contextWindow`, `input` vision flags, `reasoningEfforts` mappings, and official `sandbox-policy: read-only`).
+- **DeepSeek Harness (`dsh`)**: Mode A headless execution paired with a non-invasive local Cordis streaming probe (`stream_probe.mjs`), full `DSH_HOME` compatibility, and read-only YAML discovery across `$DSH_HOME/profiles/{desktop,web,headless}/cordis.patch.yml` (preserving exact `contextWindow`, `input` vision flags, `reasoningEfforts` mappings, and official `sandbox-policy: read-only`).
 - **Claude Code (`claude`) & Codex CLI (`codex`)**: Native `stream-json` and `exec --json` protocol adapters with automatic CLI & active model discovery from `~/.claude/settings.json` and `~/.codex/config.toml` (fully compatible with **CCSwitch** relays).
 - **Direct API (`direct`, zero external CLI / zero third-party injection)**: Built-in zero-dependency Node 22 SSE headless worker supporting **OpenAI Chat Completions**, **OpenAI Responses**, and **Anthropic Messages** with a minimal workspace tool loop (`read_file`, `list_dir`, `grep_search`, `run_command`, `edit_file`, `write_file`, and optional `read_image` gated by the model's vision checkbox).
 
